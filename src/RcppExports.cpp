@@ -42,6 +42,35 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// C_crop_cascade_step
+IntegerVector C_crop_cascade_step(NumericVector raw, NumericVector e, NumericVector s_next, int cls, double t);
+RcppExport SEXP _restoreutils_C_crop_cascade_step(SEXP rawSEXP, SEXP eSEXP, SEXP s_nextSEXP, SEXP clsSEXP, SEXP tSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type raw(rawSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type e(eSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type s_next(s_nextSEXP);
+    Rcpp::traits::input_parameter< int >::type cls(clsSEXP);
+    Rcpp::traits::input_parameter< double >::type t(tSEXP);
+    rcpp_result_gen = Rcpp::wrap(C_crop_cascade_step(raw, e, s_next, cls, t));
+    return rcpp_result_gen;
+END_RCPP
+}
+// C_crop_correction_map
+NumericVector C_crop_correction_map(NumericVector raw, NumericMatrix s, NumericMatrix e, IntegerVector classes);
+RcppExport SEXP _restoreutils_C_crop_correction_map(SEXP rawSEXP, SEXP sSEXP, SEXP eSEXP, SEXP classesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type raw(rawSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type s(sSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type e(eSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type classes(classesSEXP);
+    rcpp_result_gen = Rcpp::wrap(C_crop_correction_map(raw, s, e, classes));
+    return rcpp_result_gen;
+END_RCPP
+}
 // C_remap_values
 NumericMatrix C_remap_values(NumericMatrix& data, int source, int target);
 RcppExport SEXP _restoreutils_C_remap_values(SEXP dataSEXP, SEXP sourceSEXP, SEXP targetSEXP) {
@@ -247,6 +276,38 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// C_trajectory_majority_precedence
+NumericVector C_trajectory_majority_precedence(NumericMatrix data, IntegerVector natural_classes, IntegerVector precedence, int ref_col, double nodata_value);
+RcppExport SEXP _restoreutils_C_trajectory_majority_precedence(SEXP dataSEXP, SEXP natural_classesSEXP, SEXP precedenceSEXP, SEXP ref_colSEXP, SEXP nodata_valueSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type data(dataSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type natural_classes(natural_classesSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type precedence(precedenceSEXP);
+    Rcpp::traits::input_parameter< int >::type ref_col(ref_colSEXP);
+    Rcpp::traits::input_parameter< double >::type nodata_value(nodata_valueSEXP);
+    rcpp_result_gen = Rcpp::wrap(C_trajectory_majority_precedence(data, natural_classes, precedence, ref_col, nodata_value));
+    return rcpp_result_gen;
+END_RCPP
+}
+// C_trajectory_temporal_filter
+NumericVector C_trajectory_temporal_filter(NumericMatrix data, IntegerVector secondary_classes, int pasture_class, IntegerVector crop_classes, bool has_prev, bool has_next, bool crop_gap);
+RcppExport SEXP _restoreutils_C_trajectory_temporal_filter(SEXP dataSEXP, SEXP secondary_classesSEXP, SEXP pasture_classSEXP, SEXP crop_classesSEXP, SEXP has_prevSEXP, SEXP has_nextSEXP, SEXP crop_gapSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type data(dataSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type secondary_classes(secondary_classesSEXP);
+    Rcpp::traits::input_parameter< int >::type pasture_class(pasture_classSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type crop_classes(crop_classesSEXP);
+    Rcpp::traits::input_parameter< bool >::type has_prev(has_prevSEXP);
+    Rcpp::traits::input_parameter< bool >::type has_next(has_nextSEXP);
+    Rcpp::traits::input_parameter< bool >::type crop_gap(crop_gapSEXP);
+    rcpp_result_gen = Rcpp::wrap(C_trajectory_temporal_filter(data, secondary_classes, pasture_class, crop_classes, has_prev, has_next, crop_gap));
+    return rcpp_result_gen;
+END_RCPP
+}
 // C_validation_compare_versions
 NumericMatrix C_validation_compare_versions(NumericMatrix data, NumericMatrix mask, int data_class, int mask_class);
 RcppExport SEXP _restoreutils_C_validation_compare_versions(SEXP dataSEXP, SEXP maskSEXP, SEXP data_classSEXP, SEXP mask_classSEXP) {
@@ -265,6 +326,8 @@ END_RCPP
 static const R_CallMethodDef CallEntries[] = {
     {"_restoreutils_C_context_cleaner", (DL_FUNC) &_restoreutils_C_context_cleaner, 7},
     {"_restoreutils_C_na_cleaner", (DL_FUNC) &_restoreutils_C_na_cleaner, 5},
+    {"_restoreutils_C_crop_cascade_step", (DL_FUNC) &_restoreutils_C_crop_cascade_step, 5},
+    {"_restoreutils_C_crop_correction_map", (DL_FUNC) &_restoreutils_C_crop_correction_map, 4},
     {"_restoreutils_C_remap_values", (DL_FUNC) &_restoreutils_C_remap_values, 3},
     {"_restoreutils_C_trajectory_transition_analysis", (DL_FUNC) &_restoreutils_C_trajectory_transition_analysis, 3},
     {"_restoreutils_C_urban_transition", (DL_FUNC) &_restoreutils_C_urban_transition, 3},
@@ -280,6 +343,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_restoreutils_C_trajectory_forest_bianual_consistency", (DL_FUNC) &_restoreutils_C_trajectory_forest_bianual_consistency, 5},
     {"_restoreutils_C_trajectory_triplet_behavior", (DL_FUNC) &_restoreutils_C_trajectory_triplet_behavior, 5},
     {"_restoreutils_C_trajectory_temporal_consistency_reference", (DL_FUNC) &_restoreutils_C_trajectory_temporal_consistency_reference, 3},
+    {"_restoreutils_C_trajectory_majority_precedence", (DL_FUNC) &_restoreutils_C_trajectory_majority_precedence, 5},
+    {"_restoreutils_C_trajectory_temporal_filter", (DL_FUNC) &_restoreutils_C_trajectory_temporal_filter, 7},
     {"_restoreutils_C_validation_compare_versions", (DL_FUNC) &_restoreutils_C_validation_compare_versions, 4},
     {NULL, NULL, 0}
 };

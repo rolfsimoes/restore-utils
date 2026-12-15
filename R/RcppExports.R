@@ -9,6 +9,14 @@ C_na_cleaner <- function(x, ncols, nrows, band, window_size) {
     .Call(`_restoreutils_C_na_cleaner`, x, ncols, nrows, band, window_size)
 }
 
+C_crop_cascade_step <- function(raw, e, s_next, cls, t) {
+    .Call(`_restoreutils_C_crop_cascade_step`, raw, e, s_next, cls, t)
+}
+
+C_crop_correction_map <- function(raw, s, e, classes) {
+    .Call(`_restoreutils_C_crop_correction_map`, raw, s, e, classes)
+}
+
 C_remap_values <- function(data, source, target) {
     .Call(`_restoreutils_C_remap_values`, data, source, target)
 }
@@ -67,6 +75,14 @@ C_trajectory_triplet_behavior <- function(data, class_a, class_b, class_c, repla
 
 C_trajectory_temporal_consistency_reference <- function(data, reference_class, target_class) {
     .Call(`_restoreutils_C_trajectory_temporal_consistency_reference`, data, reference_class, target_class)
+}
+
+C_trajectory_majority_precedence <- function(data, natural_classes, precedence, ref_col, nodata_value) {
+    .Call(`_restoreutils_C_trajectory_majority_precedence`, data, natural_classes, precedence, ref_col, nodata_value)
+}
+
+C_trajectory_temporal_filter <- function(data, secondary_classes, pasture_class, crop_classes, has_prev, has_next, crop_gap) {
+    .Call(`_restoreutils_C_trajectory_temporal_filter`, data, secondary_classes, pasture_class, crop_classes, has_prev, has_next, crop_gap)
 }
 
 C_validation_compare_versions <- function(data, mask, data_class, mask_class) {

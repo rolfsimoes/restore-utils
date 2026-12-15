@@ -669,3 +669,110 @@ load_terraclass_cerrado_2024 <- function(version = "v1", multicores = 32, memsiz
     }
     terraclass
 }
+
+#' @title Harmonized legend of TerraClass Cerrado
+#'
+#' @description One row per TerraClass code: its label and the harmonized
+#'              code and class that the Cerrado SPEC (section 2.1.1) and
+#'              every comparison with TerraClass read. 255 is NoData.
+#'
+#' @returns A data frame with columns `tc_code`, `tc_label`, `code`, `class`.
+#'
+#' @keywords internal
+#' @noRd
+.terraclass_cerrado_harmonized_table <- function() {
+    data.frame(
+        tc_code = c(0L, 1L, 2L, 9L, 11L, 12L, 13L, 14L, 15L,
+                    16L, 17L, 20L, 21L, 22L, 23L, 25L),
+        tc_label = c(
+            "NODATA",
+            "VEGETACAO NATURAL PRIMARIA",
+            "VEGETACAO NATURAL SECUNDARIA",
+            "SILVICULTURA",
+            "PASTAGEM",
+            "CULTURA AGRICOLA PERENE",
+            "CULTURA AGRICOLA SEMIPERENE",
+            "CULTURA AGRICOLA TEMPORARIA DE 1 CICLO",
+            "CULTURA AGRICOLA TEMPORARIA DE MAIS DE 1 CICLO",
+            "MINERACAO",
+            "URBANIZADA",
+            "OUTROS USOS",
+            "OUTRAS AREAS EDIFICADAS",
+            "DESFLORESTAMENTO NO ANO",
+            "CORPO DAGUA",
+            "NAO OBSERVADO"
+        ),
+        code = c(255L, 1L, 1L, 2L, 3L, 4L, 5L, 6L, 6L,
+                 7L, 8L, 9L, 8L, 10L, 11L, 255L),
+        class = c(
+            "no data", "natural vegetation", "natural vegetation",
+            "silviculture", "pasture", "perennial crop",
+            "semiperennial crop", "temporary crop", "temporary crop",
+            "mining", "built-up", "other uses", "built-up",
+            "deforestation in year", "water", "no data"
+        ),
+        stringsAsFactors = FALSE
+    )
+}
+
+#' @title Harmonized TerraClass Cerrado on the grid of a reference raster
+#'
+#' @description Warps a TerraClass Cerrado raster onto the grid of
+#'              `reference_file` (`gdalwarp -r mode`, exact transformer, as a
+#'              VRT) and recodes it by the harmonized legend. The output is
+#'              Byte with NoData 255; 254 marks a code the legend does not map.
+#'
+#' @param file Character, the TerraClass Cerrado raster of one year.
+#' @param reference_file Character, a raster on the target grid (LULCBR).
+#' @param output_file Character, the harmonized raster to write.
+#' @param multicores Integer representing the number of cores.
+#' @param memsize Integer representing the memory size.
+#'
+#' @returns Character representing the output file.
+#'
+#' @export
+prepare_terraclass_cerrado_harmonized <- function(file, reference_file,
+                                                  output_file,
+                                                  multicores = 2L,
+                                                  memsize = 4L) {
+    output_dir <- fs::path_dir(output_file)
+    fs::dir_create(output_dir)
+    grid <- .raster_grid(reference_file)
+    vrt_file <- fs::path(output_dir, paste0(
+        tools::file_path_sans_ext(fs::path_file(output_file)), "-aligned.vrt"
+    ))
+    sf::gdal_utils(
+        util = "warp",
+        source = as.character(file),
+        destination = as.character(vrt_file),
+        options = c(
+            "-of", "VRT",
+            "-t_srs", grid[["wkt"]],
+            "-te", .gdal_num(grid[["bounds"]]),
+            "-tr", .gdal_num(c(grid[["gt"]][[2]], -grid[["gt"]][[6]])),
+            "-r", "mode",
+            "-et", "0",
+            "-overwrite"
+        ),
+        quiet = TRUE
+    )
+    table <- .terraclass_cerrado_harmonized_table()
+    # index v + 1 holds the code of v; 255 stays NoData, an unmapped code is 254
+    lut <- rep(254L, 256L)
+    lut[table[["tc_code"]] + 1L] <- table[["code"]]
+    lut[256L] <- 255L
+    .reclassify_block_apply(
+        files = as.character(vrt_file),
+        out_files = as.character(output_file),
+        fn = function(values) {
+            out <- lut[values[, 1] + 1L]
+            out[out == 255L] <- NA
+            out
+        },
+        data_type = "INT1U",
+        missing_value = 255,
+        multicores = multicores,
+        memsize = memsize,
+        output_dir = output_dir
+    )
+}

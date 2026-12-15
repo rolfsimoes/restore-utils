@@ -1646,3 +1646,378 @@ load_prodes_2025 <- function(version = "v2", multicores = 32, memsize = 120) {
 
     prodes
 }
+
+#' @title Raw PRODES Cerrado legend (accumulated raster)
+#'
+#' @description Codes per SPEC section 7.4: 100 native vegetation,
+#' 91 hydrography, dYYYY = YYYY-2000 (0..25) deforestation year, rYYYY =
+#' YYYY-1960 (58, 60..65) residual-class year.
+#'
+#' @export
+labels_prodes_cerrado_raw <- function() {
+    d <- 0:25
+    r <- c(58L, 60:65)
+    labels <- c(
+        "100" = "Nativa",
+        "91"  = "Hidrografia",
+        stats::setNames(sprintf("d%d", d + 2000L), as.character(d)),
+        stats::setNames(sprintf("r%d", r + 1960L), as.character(r))
+    )
+    labels
+}
+
+#' @title code -> class name, from a QML's paletteEntry labels
+#' @keywords internal
+.prodes_read_qml <- function(qml) {
+    doc <- paste(readLines(qml, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+    entries <- stringr::str_extract_all(doc, "<paletteEntry\\b[^>]*/>")[[1]]
+    codes <- suppressWarnings(as.integer(stringr::str_match(entries, 'value="([^"]*)"')[, 2]))
+    labels <- stringr::str_match(entries, 'label="([^"]*)"')[, 2]
+    keep <- !is.na(codes) & !is.na(labels)
+    codes <- codes[keep]
+    labels <- labels[keep]
+    # The legend writes the label as "18 d2018": the code, then the name.
+    parsed <- stringr::str_match(labels, "^\\s*\\d+\\s+(.*?)\\s*$")[, 2]
+    labels <- ifelse(is.na(parsed), stringr::str_trim(labels), parsed)
+    stats::setNames(as.list(labels), as.character(codes))
+}
+
+#' @title The single constant that turns a year in this family into its code
+#'
+#' @description Derives the offset from the legend and requires it to hold
+#' across every entry of its family (dYYYY or rYYYY), rather than assuming
+#' it. If INPE ever renumbers, this fails loudly instead of burning a map
+#' that looks fine and means something else.
+#'
+#' @keywords internal
+.prodes_offset_of <- function(family, legend, pattern) {
+    codes <- as.integer(names(legend))
+    names_v <- unlist(legend, use.names = FALSE)
+    m <- stringr::str_match(names_v, pattern)
+    matched <- !is.na(m[, 1])
+    if (!any(matched)) {
+        cli::cli_abort("{family} has no legend entries matching the pattern")
+    }
+    offsets <- as.integer(m[matched, 2]) - codes[matched]
+    uniq <- unique(offsets)
+    if (length(uniq) != 1L) {
+        cli::cli_abort(
+            "{family} does not use one offset in the legend: {paste(uniq, collapse = ', ')}"
+        )
+    }
+    uniq
+}
+
+#' @title The code whose class name contains any of these words
+#' @keywords internal
+.prodes_find_code <- function(legend, keywords) {
+    codes <- as.integer(names(legend))
+    names_v <- unlist(legend, use.names = FALSE)
+    for (i in order(codes)) {
+        low <- tolower(names_v[i])
+        if (any(vapply(keywords, grepl, logical(1), x = low, fixed = TRUE))) {
+            return(list(code = codes[i], name = names_v[i]))
+        }
+    }
+    cli::cli_abort("no legend entry matching {paste(keywords, collapse = ', ')}")
+}
+
+#' @title Which family a vector layer belongs to, from the class names it holds
+#' @keywords internal
+.prodes_layer_arm <- function(vector, layer_name) {
+    rows <- sf::st_read(
+        vector,
+        query = sprintf('SELECT DISTINCT main_class, class_name FROM "%s"', layer_name),
+        quiet = TRUE
+    )
+    classes <- rows[["class_name"]]
+    classes <- classes[!is.na(classes) & nzchar(classes)]
+    mains <- unique(rows[["main_class"]][!is.na(rows[["main_class"]]) & nzchar(rows[["main_class"]])])
+
+    def_year <- stringr::str_match(classes, "^d(\\d{4})$")[, 2]
+    res_year <- stringr::str_match(classes, "^r(\\d{4})$")[, 2]
+
+    if (length(classes) && all(!is.na(def_year))) {
+        return(list(arm = "deforestation", first_year = min(as.integer(def_year))))
+    }
+    if (length(classes) && all(!is.na(res_year))) {
+        return(list(arm = "residual", first_year = min(as.integer(res_year))))
+    }
+    if (identical(mains, "CORPOS_AGUA")) {
+        return(list(arm = "water", first_year = 0L))
+    }
+    cli::cli_abort("cannot place layer {layer_name}: main_class {mains}, class_name {classes[1:8]}")
+}
+
+#' @title Work out what each PRODES vector layer burns, from its own legend
+#'
+#' @description Reads the PRODES vector's own QML legend to find its
+#' dYYYY/rYYYY offsets and the codes for water and native vegetation, then
+#' works out what each vector layer burns. The vector carries class names
+#' (d2018, r2021, hidrografia); the raster INPE publishes alongside it
+#' carries numbers, and its QML is the only place the two are written down
+#' together.
+#'
+#' @keywords internal
+.prodes_plan <- function(qml, vector) {
+    legend <- .prodes_read_qml(qml)
+    d_off <- .prodes_offset_of("dYYYY", legend, "^d(\\d{4})$")
+    r_off <- .prodes_offset_of("rYYYY", legend, "^r(\\d{4})$")
+    water <- .prodes_find_code(legend, c("hidrografia", "hydrography"))
+    native <- .prodes_find_code(legend, c("vegeta", "native"))
+
+    layers <- sf::st_layers(vector)[["name"]]
+    steps <- lapply(layers, function(name) {
+        arm <- .prodes_layer_arm(vector, name)
+        if (arm$arm == "deforestation") {
+            # MAX(..., 0) folds pre-2000 labels onto the accumulated code;
+            # for every other layer it changes nothing.
+            expr <- sprintf("MAX(CAST(SUBSTR(class_name,2,4) AS INTEGER) - %d, 0)", d_off)
+            list(order = 0L, first_year = arm$first_year, name = name, expr = expr, where = NA_character_)
+        } else if (arm$arm == "residual") {
+            expr <- sprintf("CAST(SUBSTR(class_name,2,4) AS INTEGER) - %d", r_off)
+            list(order = 1L, first_year = arm$first_year, name = name, expr = expr, where = NA_character_)
+        } else {
+            # Water last, so it wins where polygons overlap; d_-prefixed water
+            # classes are water inside a deforestation polygon, already
+            # burned by the deforestation layers, so excluded here.
+            list(
+                order = 2L, first_year = 0L, name = name,
+                expr = as.character(water$code),
+                where = "class_name NOT LIKE 'd\\_%' ESCAPE '\\'"
+            )
+        }
+    })
+    ord <- order(vapply(steps, `[[`, integer(1), "order"), vapply(steps, `[[`, integer(1), "first_year"))
+
+    list(
+        steps = steps[ord], native_code = native$code, native_name = native$name,
+        water_code = water$code, water_name = water$name
+    )
+}
+
+#' @title SQL/init code for the PRODES vector, from its own QML legend
+#' @keywords internal
+.prodes_codes <- function(qml, vector) {
+    plan <- .prodes_plan(qml, vector)
+    parts <- vapply(plan$steps, function(s) {
+        sql <- sprintf('SELECT geom, %s AS code FROM "%s"', s$expr, s$name)
+        if (!is.na(s$where)) sql <- paste(sql, "WHERE", s$where)
+        sql
+    }, character(1))
+    list(sql = paste(parts, collapse = "\nUNION ALL\n"), init = plan$native_code)
+}
+
+.prodes_cerrado_dir <- function(version) {
+    base_dir <- "data/derived/masks/base/prodes_cerrado"
+    base_dir <- .project_env_variable("MASK_PRODES_CERRADO_BASE_DIR", base_dir)
+
+    fs::path(base_dir) / version
+}
+
+.prodes_cerrado_rds <- function(prodes_dir) {
+    fs::path(prodes_dir) / "prodes.rds"
+}
+
+#' @title Burn PRODES Cerrado onto a reference grid and cache the result
+#'
+#' @description Burns PRODES onto the destination grid in two steps, and
+#' writes the result to this package's own PRODES Cerrado cache: meant to
+#' run once per PRODES edition, not once per classification year, the same
+#' way `prepare_terraclass()` downloads and prepares TerraClass once for
+#' `load_terraclass_cerrado_*()` to read many times.
+#'
+#' 1. Burn `prodes.gpkg` directly onto `reference`'s grid, block by block,
+#'    using the SQL/init `.prodes_codes()` derives
+#'    from `prodes.qml`, not INPE's own raster (independently gridded, and
+#'    would disagree at every water body's edge if warped in through the
+#'    ordinary `sits_reclassify()` mask-alignment path).
+#' 2. Gate the burn to PRODES' own observed domain: the vector has no biome
+#'    boundary of its own (native vegetation is its implicit background), so
+#'    outside INPE's raster coverage the burn would read as native
+#'    vegetation instead of NoData. `.gdal_warp_into(resampling =
+#'    "mode")` mode-resamples the raw raster onto the same grid (majority
+#'    vote, not a single nearest pixel) to find that domain; pixels outside
+#'    it are forced to NoData.
+#'
+#' @param reference A class_cube on the destination (LULCBR) grid. Only its
+#'   geometry is used.
+#' @param gpkg,qml,raw_raster Paths to the PRODES vector, its QML legend, and
+#'   INPE's own accumulated raster (used only to gate the burn's domain).
+#' @param version Version tag for the cached result.
+#' @param work_dir Directory for intermediate files (default a temp dir).
+#'
+#' @export
+prepare_prodes_cerrado <- function(reference, gpkg, qml, raw_raster,
+                                   version = "v1", work_dir = NULL,
+                                   multicores = 2L, memsize = 4L,
+                                   progress = FALSE) {
+    force(raw_raster)
+    if (is.null(work_dir)) {
+        work_dir <- fs::file_temp(pattern = "prodes-cerrado-")
+    }
+    fs::dir_create(work_dir)
+
+    codes <- .prodes_codes(qml, gpkg)
+    burned <- .rasterize_cube(
+        cube = reference, vector = gpkg, field = "code", sql = codes$sql,
+        init = codes$init, labels = labels_prodes_cerrado_raw(),
+        multicores = multicores, memsize = memsize,
+        output_dir = work_dir, version = "burned", progress = progress
+    )
+
+    prodes_dir <- .prodes_cerrado_dir(version)
+    fs::dir_create(prodes_dir)
+    gated <- .prodes_domain_gate(
+        burned = burned, raw_raster = raw_raster,
+        multicores = multicores, memsize = memsize,
+        output_dir = prodes_dir, version = version, progress = progress
+    )
+    saveRDS(gated, .prodes_cerrado_rds(prodes_dir))
+    invisible(gated)
+}
+
+#' @title Load the prepared PRODES Cerrado layer as a class_cube
+#'
+#' @param version Version tag written by `prepare_prodes_cerrado()`.
+#'
+#' @export
+load_prodes_cerrado <- function(version = "v1", multicores = 2L,
+                                memsize = 4L, progress = FALSE) {
+    prodes_dir <- .prodes_cerrado_dir(version)
+    prodes_rds <- .prodes_cerrado_rds(prodes_dir)
+
+    if (fs::file_exists(prodes_rds)) {
+        return(readRDS(prodes_rds))
+    }
+
+    sits::sits_cube(
+        source = "MPC", collection = "LANDSAT-C2-L2",
+        data_dir = prodes_dir,
+        multicores = multicores, memsize = memsize,
+        parse_info = c(
+            "satellite", "sensor", "tile", "start_date", "end_date",
+            "band", "version"
+        ),
+        bands = "class",
+        labels = labels_prodes_cerrado_raw(),
+        version = version,
+        progress = progress
+    )
+}
+
+#' @title Force NoData outside PRODES' own observed domain
+#' @keywords internal
+.prodes_domain_gate <- function(burned, raw_raster, multicores, memsize,
+                                output_dir, version, progress) {
+    # Parallel workers are separate processes and cannot resolve a lazy
+    # promise against the caller's environment, so force every argument now.
+    force(burned); force(raw_raster); force(output_dir); force(version)
+    band <- "class"
+    band_conf <- sits:::.conf_derived_band(derived_class = "class_cube", band = band)
+    miss_value <- sits:::.miss_value(band_conf)
+
+    block <- sits:::.raster_file_blocksize(sits:::.raster_open_rast(sits:::.tile_path(burned)))
+    job_block_memsize <- sits:::.jobs_block_memsize(
+        block_size = sits:::.block_size(block = block, overlap = 0L),
+        npaths = 2L, nbytes = 4L, proc_bloat = sits:::.conf("processing_bloat")
+    )
+    multicores <- sits:::.jobs_max_multicores(
+        job_block_memsize = job_block_memsize, memsize = memsize, multicores = multicores
+    )
+    block <- sits:::.jobs_optimal_block(
+        job_block_memsize = job_block_memsize, block = block,
+        image_size = sits:::.tile_size(sits:::.tile(burned)),
+        memsize = memsize, multicores = multicores
+    )
+
+    started <- sits:::.parallel_start(workers = multicores)
+    on.exit(sits:::.parallel_stop(started), add = TRUE)
+
+    out_cube <- sits:::.cube_foreach_tile(burned, function(tile) {
+        labels <- sits:::.tile_labels(tile)
+        out_file <- sits:::.file_derived_name(
+            tile = tile, band = band, version = version, output_dir = output_dir
+        )
+        if (all(sits:::.raster_is_valid(out_file, output_dir = output_dir))) {
+            return(sits:::.tile_derived_from_file(
+                file = out_file, band = band, base_tile = tile,
+                derived_class = "class_cube", labels = labels, update_bbox = FALSE
+            ))
+        }
+        chunks <- sits:::.tile_chunks_create(tile = tile, overlap = 0L, block = block)
+        block_files <- sits:::.jobs_map_parallel_chr(chunks, function(chunk) {
+            block <- sits:::.block(chunk)
+            block_file <- sits:::.file_block_name(
+                pattern = sits:::.file_pattern(out_file), block = block,
+                output_dir = output_dir
+            )
+            if (all(sits:::.raster_is_valid(block_file))) {
+                return(block_file)
+            }
+            # Domain: majority-vote (mode) resample of the raw raster onto
+            # this block, not nearest.
+            domain_file <- sits:::.file_block_name(
+                pattern = sits:::.file_pattern(out_file, suffix = "_domain"),
+                block = block, output_dir = output_dir
+            )
+            sits:::.gdal_template_block(
+                block = block, bbox = sits:::.bbox(chunk), file = domain_file,
+                nlayers = 1L, miss_value = miss_value,
+                data_type = sits:::.data_type(band_conf)
+            )
+            .gdal_warp_into(
+                file = domain_file, base_files = raw_raster,
+                resampling = "mode"
+            )
+            domain_values <- sits:::.raster_get_values(sits:::.raster_open_rast(domain_file))
+            unlink(domain_file)
+
+            burned_values <- sits:::.tile_read_block(
+                tile = tile, band = sits:::.tile_bands(tile), block = block
+            )
+            # terra reads NoData back as NA, so uncovered pixels surface here
+            # as NA. Replace them with NA in the gated output too.
+            burned_values[is.na(domain_values)] <- NA
+
+            sits:::.raster_write_block(
+                files = block_file, block = block, bbox = sits:::.bbox(chunk),
+                values = burned_values, data_type = sits:::.data_type(band_conf),
+                missing_value = miss_value, crop_block = NULL
+            )
+            gc()
+            block_file
+        }, progress = progress)
+
+        class_tile <- sits:::.tile_derived_merge_blocks(
+            file = out_file, band = band, labels = labels, base_tile = tile,
+            block_files = block_files, derived_class = "class_cube",
+            multicores = sits:::.jobs_multicores(), update_bbox = FALSE
+        )
+        sits:::.tile_update_label(
+            tile = class_tile, labels = labels,
+            multicores = multicores, memsize = memsize
+        )
+    })
+    class(out_cube) <- c("class_cube", class(out_cube))
+    out_cube
+}
+
+#' @title PRODES labels satisfying the §7.4 "primary" temporal predicate
+#'
+#' @description Section 7.4's "primary" predicate: native vegetation
+#' (`Nativa`), or a deforestation/residual year strictly after `year`, i.e.
+#' the pixel was still forest as of `year`. Expressed as the explicit label
+#' set `mask %in% c(...)` needs, since `sits_reclassify()` rules can't
+#' compare a numeric year embedded in a label string.
+#'
+#' `(year + 1L):2025L` is empty for `year >= 2025L` in this direction only
+#' because `year` never exceeds 2025; R's `a:b` counts down when `a > b`,
+#' so this is guarded explicitly rather than relying on the range itself.
+#'
+#' @keywords internal
+.prodes_primary_labels <- function(year) {
+    future_years <- if (year < 2025L) (year + 1L):2025L else integer(0)
+    r_years <- intersect(future_years, c(2018L, 2020:2025L))
+    c("Nativa", sprintf("d%d", future_years), sprintf("r%d", r_years))
+}

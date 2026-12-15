@@ -131,3 +131,122 @@ gdal_rasterize_segments <- function(file, res, output_dir, crs = crs_bdc(),
     # Return!
     output_file
 }
+
+#' @title Burn a vector layer onto a cube's grid, block by block
+#'
+#' @description Burns `vector` onto the grid of `cube` and returns a
+#' `class_cube`. Only the geometry of `cube` is used. Pixels the vector does
+#' not cover get `init`.
+#'
+#' @param cube A raster cube that defines the destination grid.
+#' @param vector Path to a vector file readable by OGR.
+#' @param field Attribute to burn: a field of `vector`, or a column of `sql`.
+#' @param sql Optional OGR SQL `SELECT` that derives the features and `field`.
+#' @param init Class value of the pixels the vector does not cover.
+#' @param labels Named vector of the burned codes and their class names.
+#'
+#' @keywords internal
+.rasterize_cube <- function(cube, vector, field, sql = NULL, init, labels,
+                            band = "class", multicores, memsize,
+                            output_dir, version, progress) {
+    # Parallel workers are separate processes and cannot resolve a lazy
+    # promise against the caller's environment, so force every argument now.
+    force(cube); force(vector); force(field); force(sql); force(init)
+    force(labels); force(band); force(output_dir); force(version)
+    band_conf <- sits:::.conf_derived_band(
+        derived_class = "class_cube", band = band
+    )
+    miss_value <- sits:::.miss_value(band_conf)
+    # `init` is a class value: equal to the missing value it would be NoData
+    stopifnot(init != miss_value)
+    options <- c("-a", field)
+    if (!is.null(sql)) {
+        options <- c(options, "-sql", sql)
+    }
+
+    block <- sits:::.raster_file_blocksize(
+        sits:::.raster_open_rast(sits:::.tile_path(cube))
+    )
+    job_block_memsize <- sits:::.jobs_block_memsize(
+        block_size = sits:::.block_size(block = block, overlap = 0L),
+        npaths = 1L, nbytes = 4L, proc_bloat = sits:::.conf("processing_bloat")
+    )
+    multicores <- sits:::.jobs_max_multicores(
+        job_block_memsize = job_block_memsize, memsize = memsize,
+        multicores = multicores
+    )
+    block <- sits:::.jobs_optimal_block(
+        job_block_memsize = job_block_memsize, block = block,
+        image_size = sits:::.tile_size(sits:::.tile(cube)),
+        memsize = memsize, multicores = multicores
+    )
+
+    started <- sits:::.parallel_start(workers = multicores)
+    on.exit(sits:::.parallel_stop(started), add = TRUE)
+
+    out_cube <- sits:::.cube_foreach_tile(cube, function(tile) {
+        out_file <- sits:::.file_derived_name(
+            tile = tile, band = band, version = version, output_dir = output_dir
+        )
+        if (all(sits:::.raster_is_valid(out_file, output_dir = output_dir))) {
+            class_tile <- sits:::.tile_derived_from_file(
+                file = out_file, band = band, base_tile = tile,
+                derived_class = "class_cube", labels = labels,
+                update_bbox = FALSE
+            )
+            return(sits:::.tile_update_label(
+                tile = class_tile, labels = labels,
+                multicores = multicores, memsize = memsize
+            ))
+        }
+        chunks <- sits:::.tile_chunks_create(
+            tile = tile, overlap = 0L, block = block
+        )
+        block_files <- sits:::.jobs_map_parallel_chr(chunks, function(chunk) {
+            block <- sits:::.block(chunk)
+            block_file <- sits:::.file_block_name(
+                pattern = sits:::.file_pattern(out_file), block = block,
+                output_dir = output_dir
+            )
+            if (all(sits:::.raster_is_valid(block_file))) {
+                return(block_file)
+            }
+            # The template is filled with the missing value, not `init`, so
+            # the pixels the burn does not reach read back as NA.
+            tmp_file <- sits:::.file_block_name(
+                pattern = sits:::.file_pattern(out_file, suffix = "_tmp"),
+                block = block, output_dir = output_dir
+            )
+            sits:::.gdal_template_block(
+                block = block, bbox = sits:::.bbox(chunk), file = tmp_file,
+                nlayers = 1L, miss_value = miss_value,
+                data_type = sits:::.data_type(band_conf)
+            )
+            sf::gdal_utils(
+                util = "rasterize", source = vector, destination = tmp_file,
+                options = options, quiet = TRUE
+            )
+            values <- sits:::.raster_get_values(sits:::.raster_open_rast(tmp_file))
+            values[is.na(values)] <- init
+            sits:::.raster_write_block(
+                files = block_file, block = block, bbox = sits:::.bbox(chunk),
+                values = values, data_type = sits:::.data_type(band_conf),
+                missing_value = miss_value, crop_block = NULL
+            )
+            unlink(tmp_file)
+            gc()
+            block_file
+        }, progress = progress)
+        class_tile <- sits:::.tile_derived_merge_blocks(
+            file = out_file, band = band, labels = labels, base_tile = tile,
+            block_files = block_files, derived_class = "class_cube",
+            multicores = sits:::.jobs_multicores(), update_bbox = FALSE
+        )
+        sits:::.tile_update_label(
+            tile = class_tile, labels = labels,
+            multicores = multicores, memsize = memsize
+        )
+    })
+    class(out_cube) <- c("class_cube", class(out_cube))
+    out_cube
+}

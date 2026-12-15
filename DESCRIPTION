@@ -20,12 +20,14 @@ Imports:
     cli,
     dplyr (>= 1.1.0),
     fs,
+    glue,
     ggplot2,
     ggalluvial,
     gdalraster,
     gdalUtilities,
     ntfy,
     openxlsx,
+    purrr,
     Rcpp (>= 1.1.0),
     rgrass,
     sf (>= 1.0-19),
@@ -44,6 +46,7 @@ Collate:
     'cubes.R'
     'curl_utils.R'
     'files.R'
+    'fitofisionomias.R'
     'flux.R'
     'gdal_merge_aws.R'
     'gdal_utils.R'
@@ -51,6 +54,8 @@ Collate:
     'gdal_rat.R'
     'geometry_utils.R'
     'grass_utils.R'
+    'lulcbr.R'
+    'mapbiomas.R'
     'mosaic.R'
     'na_utils.R'
     'notify_utils.R'
