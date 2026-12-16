@@ -10,5 +10,6 @@ labels_mapbiomas_collection10()
 Only codes 24 (Urban) and 30 (Mining) are read by the
 SPEC (sections 7.1/7.2); the others are named for completeness so
 \code{sits_cube()}'s class-cube check (every pixel value must have a label) does
-not fail on codes the SPEC never inspects.
+not fail on codes the SPEC never inspects. It names every code of the
+MapBiomas coverage of Brazil, and 0 as "NoData" (the area outside Brazil).
 }

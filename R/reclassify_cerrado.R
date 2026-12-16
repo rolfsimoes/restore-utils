@@ -216,7 +216,7 @@ reclassify_cer_rule6_silviculture <- function(cube, mask, multicores, memsize, o
 #'
 #' @keywords internal
 #' @noRd
-.crop_correction_exp <- function(b_file, exp_file, grid, k) {
+.crop_correction_exp <- function(b_file, exp_file, grid, k, threads = 1L) {
     gt <- grid[["gt"]]
     coarse_res <- gt[[2]] * k
     coarse_ncols <- ceiling(grid[["ncols"]] / k)
@@ -234,6 +234,7 @@ reclassify_cer_rule6_silviculture <- function(cube, mask, multicores, memsize, o
                                gt[[1]] + coarse_res * coarse_ncols, gt[[4]])),
             "-tr", .gdal_num(c(coarse_res, coarse_res)),
             "-r", "average",
+            "-multi", "-wo", paste0("NUM_THREADS=", threads),
             "-et", "0",
             "-overwrite"
         ),
@@ -248,6 +249,7 @@ reclassify_cer_rule6_silviculture <- function(cube, mask, multicores, memsize, o
             "-te", .gdal_num(grid[["bounds"]]),
             "-tr", .gdal_num(c(gt[[2]], -gt[[6]])),
             "-r", "cubicspline",
+            "-multi", "-wo", paste0("NUM_THREADS=", threads),
             "-et", "0",
             "-overwrite"
         ),
@@ -343,8 +345,23 @@ reclassify_cer_crop_correction <- function(lulcbr_files, tc_harmonized,
             data_type = "FLT4S", missing_value = -1,
             multicores = multicores, memsize = memsize, output_dir = work_dir
         )
-        for (j in seq_along(classes)) {
-            .crop_correction_exp(b_files[[j]], exp_files[[j]], grid, k)
+        # one process per class; the warp threads share the cores left
+        procs <- max(1L, min(length(classes), as.integer(multicores)))
+        threads <- max(1L, as.integer(multicores) %/% procs)
+        done <- parallel::mclapply(seq_along(classes), function(j) {
+            tryCatch(
+                .crop_correction_exp(b_files[[j]], exp_files[[j]], grid, k,
+                                     threads),
+                error = function(e) e
+            )
+        }, mc.cores = procs, mc.preschedule = FALSE)
+        for (res in done) {
+            if (inherits(res, "error")) {
+                stop("crop correction warp failed: ", conditionMessage(res))
+            }
+            if (!is.character(res)) {
+                stop("crop correction warp failed: a worker process died")
+            }
         }
         unlink(b_files)
         out_file <- as.character(output_dir / .reclassify_sits_name(version, year))
