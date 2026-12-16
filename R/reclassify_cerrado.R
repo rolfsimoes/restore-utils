@@ -258,6 +258,17 @@ reclassify_cer_rule6_silviculture <- function(cube, mask, multicores, memsize, o
     exp_file
 }
 
+#' @title Exp of the j-th crop class, as a job of a worker process
+#'
+#' @description A function of the package, so that only its arguments, and not
+#'              the frame of the caller, are sent to the worker.
+#'
+#' @keywords internal
+#' @noRd
+.crop_correction_exp_job <- function(j, b_files, exp_files, grid, k, threads) {
+    .crop_correction_exp(b_files[[j]], exp_files[[j]], grid, k, threads)
+}
+
 #' @title Crop correction of LULCBR Cerrado
 #'
 #' @description Cerrado SPEC section 2.1.1: per crop class c, the backward
@@ -348,20 +359,18 @@ reclassify_cer_crop_correction <- function(lulcbr_files, tc_harmonized,
         # one process per class; the warp threads share the cores left
         procs <- max(1L, min(length(classes), as.integer(multicores)))
         threads <- max(1L, as.integer(multicores) %/% procs)
-        done <- parallel::mclapply(seq_along(classes), function(j) {
-            tryCatch(
-                .crop_correction_exp(b_files[[j]], exp_files[[j]], grid, k,
-                                     threads),
-                error = function(e) e
-            )
-        }, mc.cores = procs, mc.preschedule = FALSE)
-        for (res in done) {
-            if (inherits(res, "error")) {
-                stop("crop correction warp failed: ", conditionMessage(res))
-            }
-            if (!is.character(res)) {
-                stop("crop correction warp failed: a worker process died")
-            }
+        # new processes, not forks: a threaded warp never ends in a fork
+        started <- sits:::.parallel_start(workers = procs)
+        tryCatch(
+            sits:::.parallel_map(seq_along(classes), .crop_correction_exp_job,
+                                 b_files = b_files, exp_files = exp_files,
+                                 grid = grid, k = k, threads = threads),
+            finally = sits:::.parallel_stop(started)
+        )
+        if (!all(file.exists(exp_files))) {
+            stop("crop correction warp failed: no ",
+                 paste(basename(exp_files)[!file.exists(exp_files)],
+                       collapse = " "))
         }
         unlink(b_files)
         out_file <- as.character(output_dir / .reclassify_sits_name(version, year))

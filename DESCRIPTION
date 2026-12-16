@@ -27,7 +27,6 @@ Imports:
     gdalUtilities,
     ntfy,
     openxlsx,
-    parallel,
     purrr,
     Rcpp (>= 1.1.0),
     rgrass,
