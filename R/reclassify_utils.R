@@ -659,7 +659,7 @@ reclassify_remap_pixels <- function(file,
         same_size <- abs(gt[[2]] - tg[["gt"]][[2]]) <= tol * abs(tg[["gt"]][[2]]) &&
             abs(gt[[6]] - tg[["gt"]][[6]]) <= tol * abs(tg[["gt"]][[6]])
         # a rotated raster has no pixel lattice to compare
-        not_rotated <- gt[[3]] == 0 && gt[[5]] == 0 && tg[["gt"]][[3]] == 0 && tg[["gt"]][[5]] == 0
+        not_rotated <- all(c(gt[[3]], gt[[5]], tg[["gt"]][[3]], tg[["gt"]][[5]]) == 0)
         same_crs <- isTRUE(sf::st_crs(g[["wkt"]]) == sf::st_crs(tg[["wkt"]]))
         on_lattice <- FALSE
         covers <- FALSE
@@ -741,9 +741,10 @@ reclassify_remap_pixels <- function(file,
             )
             paths <- purrr::map_chr(aux_cubes[[nm]][["file_info"]], sits:::.fi_paths)
             # "none": the aux file is on the tile grid, so near is an identity
+            method <- resampling[[nm]]
+            if (identical(method, "none")) method <- "near"
             .gdal_warp_into(
-                file = mask_block_file, base_files = paths,
-                resampling = if (identical(resampling[[nm]], "none")) "near" else resampling[[nm]]
+                file = mask_block_file, base_files = paths, resampling = method
             )
             mask_tile <- sits:::.tile_derived_from_file(
                 file = mask_block_file, band = "class",

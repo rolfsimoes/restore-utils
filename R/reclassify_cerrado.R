@@ -778,12 +778,7 @@ reclassify_cer_urban_step <- function(urban_next, terraclass, multicores,
                                       progress = FALSE) {
     urban_labels <- c("URBANIZADA", "OUTRAS ÁREAS EDIFICADAS")
     not_urban_labels <- setdiff(unname(sits::sits_labels(terraclass)), urban_labels)
-    # `terraclass %in% not_urban_labels` never matches a NA `terraclass`
-    # pixel (`%in%` reads NA as FALSE): the aligned TerraClass (mode) can
-    # genuinely have no valid source pixel to vote with at a few coordinates
-    # (TerraClass's own NoData=0), and gdal_pcalc's `tc_urban()` never matches
-    # that input either, so it should also read as not-urban here, not fall
-    # through as whatever `urban_next` was.
+    # an NA TerraClass pixel must read as not urban, and `%in%` reads NA as FALSE
     eval(bquote(.reclassify(
         cube = .(urban_next), aux_cubes = list(terraclass = .(terraclass)),
         rules = list("Background" = terraclass %in% .(not_urban_labels) | is.na(terraclass)),
