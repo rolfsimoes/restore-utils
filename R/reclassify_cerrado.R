@@ -474,9 +474,8 @@ reclassify_cer_crop_correction <- function(lulcbr_files, tc_harmonized,
 #' @description Section 7.1: MapBiomas class 30 (Mineração) marks Mining
 #' through 2017, since no TerraClass edition exists yet as a reference
 #' (section 5). From 2018 on, TerraClass class 16 (MINERACAO) marks it
-#' instead. Both sources warp onto the LULCBR grid with `resampling =
-#' "mode"` (majority vote): a categorical source at a coarser or offset
-#' grid needs the dominant class per output pixel, not its nearest one.
+#' instead. Both sources must already be on the LULCBR grid
+#' (`align_cerrado_sources()`, majority vote); they are read as they are.
 #'
 #' @param year        Target year.
 #' @param reference   LULCBR class_cube for the year (defines the grid only).
@@ -502,7 +501,7 @@ reclassify_cer_mining <- function(year, reference, mapbiomas = NULL,
         .reclassify(
             cube = zero, aux_cubes = list(mapbiomas = mapbiomas),
             rules = list("Mining" = mapbiomas == "Mining"),
-            resampling = "mode", exclude_mask_na = FALSE,
+            resampling = "none", exclude_mask_na = FALSE,
             multicores = multicores, memsize = memsize,
             output_dir = output_dir, version = version, progress = progress
         )
@@ -511,7 +510,7 @@ reclassify_cer_mining <- function(year, reference, mapbiomas = NULL,
         .reclassify(
             cube = zero, aux_cubes = list(terraclass = terraclass),
             rules = list("Mining" = terraclass == "MINERACAO"),
-            resampling = "mode", exclude_mask_na = FALSE,
+            resampling = "none", exclude_mask_na = FALSE,
             multicores = multicores, memsize = memsize,
             output_dir = output_dir, version = version, progress = progress
         )
@@ -756,7 +755,7 @@ reclassify_cer_urban_seed <- function(terraclass, reference, multicores,
     .reclassify(
         cube = zero, aux_cubes = list(terraclass = terraclass),
         rules = list("Urban" = terraclass %in% c("URBANIZADA", "OUTRAS ÁREAS EDIFICADAS")),
-        resampling = "mode", exclude_mask_na = FALSE,
+        resampling = "none", exclude_mask_na = FALSE,
         multicores = multicores, memsize = memsize,
         output_dir = output_dir, version = version, progress = progress
     )
@@ -780,15 +779,15 @@ reclassify_cer_urban_step <- function(urban_next, terraclass, multicores,
     urban_labels <- c("URBANIZADA", "OUTRAS ÁREAS EDIFICADAS")
     not_urban_labels <- setdiff(unname(sits::sits_labels(terraclass)), urban_labels)
     # `terraclass %in% not_urban_labels` never matches a NA `terraclass`
-    # pixel (`%in%` reads NA as FALSE): the mode-resample of TerraClass onto
-    # this grid can genuinely have no valid source pixel to vote with at a
-    # few coordinates (TerraClass's own NoData=0), and gdal_pcalc's
-    # `tc_urban()` never matches that input either, so it should also read
-    # as not-urban here, not fall through as whatever `urban_next` was.
+    # pixel (`%in%` reads NA as FALSE): the aligned TerraClass (mode) can
+    # genuinely have no valid source pixel to vote with at a few coordinates
+    # (TerraClass's own NoData=0), and gdal_pcalc's `tc_urban()` never matches
+    # that input either, so it should also read as not-urban here, not fall
+    # through as whatever `urban_next` was.
     eval(bquote(.reclassify(
         cube = .(urban_next), aux_cubes = list(terraclass = .(terraclass)),
         rules = list("Background" = terraclass %in% .(not_urban_labels) | is.na(terraclass)),
-        resampling = "mode", exclude_mask_na = FALSE,
+        resampling = "none", exclude_mask_na = FALSE,
         multicores = .(multicores), memsize = .(memsize),
         output_dir = .(output_dir), version = .(version), progress = .(progress)
     )))
@@ -800,13 +799,13 @@ reclassify_cer_urban_step <- function(urban_next, terraclass, multicores,
 #' existing yet for 2016/2017. GHSL is continuous and never becomes a
 #' `class_cube` (it is only ever thresholded), so the `Union(...)` half is
 #' built with a small block-parallel primitive
-#' (`.cer_mask_ghsl_mapbiomas_union()`) that warps GHSL in directly with
-#' `cubicspline` resampling, then the recursion's last step intersects it
-#' with `urban_2018`.
+#' (`.cer_mask_ghsl_mapbiomas_union()`) that reads the aligned GHSL and
+#' MapBiomas, then the recursion's last step intersects it with `urban_2018`.
 #'
 #' @param urban_2018 `reclassify_cer_urban_step()`'s 2018 result.
 #' @param mapbiomas   MapBiomas class_cube for the year (2016 or 2017).
-#' @param ghsl_file   Bare GHSL file path, native grid.
+#' @param ghsl_file   Bare GHSL file path, on the LULCBR grid
+#'                   (`align_cerrado_sources()`).
 #' @param output_dir,version,multicores,memsize,progress As elsewhere.
 #'
 #' @export
@@ -832,8 +831,9 @@ reclassify_cer_urban_1617 <- function(urban_2018, mapbiomas, ghsl_file,
 #' @description GHSL never becomes a `sits` cube (continuous UInt16, only
 #' ever thresholded), so this is not a `sits_reclassify()` fold: it reads
 #' MapBiomas through `sits`'s own tile-block machinery and merges GHSL into
-#' the same blocks with `.gdal_warp_into(resampling = "cubicspline")`,
-#' mirroring `.prodes_domain_gate()`'s pattern in `R/prodes.R`.
+#' the same blocks with `.gdal_warp_into(resampling = "near")` (both are
+#' aligned once by `align_cerrado_sources()`), mirroring
+#' `.prodes_domain_gate()`'s pattern in `R/prodes.R`.
 #' GHSL's NoData is 65535 (UInt16); its threshold is a strict `>0`.
 #'
 #' @keywords internal
@@ -874,6 +874,12 @@ reclassify_cer_urban_1617 <- function(urban_2018, mapbiomas, ghsl_file,
                 derived_class = "class_cube", labels = labels, update_bbox = FALSE
             ))
         }
+        # near is an identity only on the grid of the tile
+        .reclassify_check_aligned(sits:::.tile_path(tile), ghsl_file, "ghsl")
+        .reclassify_check_aligned(
+            sits:::.tile_path(tile),
+            purrr::map_chr(mapbiomas[["file_info"]], sits:::.fi_paths), "mapbiomas"
+        )
         chunks <- sits:::.tile_chunks_create(tile = tile, overlap = 0L, block = block)
         block_files <- sits:::.jobs_map_parallel_chr(chunks, function(chunk) {
             block <- sits:::.block(chunk)
@@ -884,8 +890,7 @@ reclassify_cer_urban_1617 <- function(urban_2018, mapbiomas, ghsl_file,
             if (all(sits:::.raster_is_valid(block_file))) {
                 return(block_file)
             }
-            # GHSL: cubicspline-warped onto this block, read raw (no sits
-            # class_cube; it's a continuous surface, thresholded here).
+            # GHSL is aligned once; it is read with near, as a raw surface.
             ghsl_block_file <- sits:::.file_block_name(
                 pattern = sits:::.file_pattern(out_file, suffix = "_ghsl"),
                 block = block, output_dir = output_dir
@@ -896,14 +901,12 @@ reclassify_cer_urban_1617 <- function(urban_2018, mapbiomas, ghsl_file,
             )
             .gdal_warp_into(
                 file = ghsl_block_file, base_files = ghsl_file,
-                resampling = "cubicspline"
+                resampling = "near"
             )
             ghsl_values <- sits:::.raster_get_values(sits:::.raster_open_rast(ghsl_block_file))
             unlink(ghsl_block_file)
 
-            # MapBiomas is on its own native grid too, warped here with
-            # `mode` like TerraClass; .tile_read_block() would only be
-            # correct if it were already on this exact grid.
+            # MapBiomas is aligned once too; near reads it as it is.
             mb_block_file <- sits:::.file_block_name(
                 pattern = sits:::.file_pattern(out_file, suffix = "_mb"),
                 block = block, output_dir = output_dir
@@ -917,7 +920,7 @@ reclassify_cer_urban_1617 <- function(urban_2018, mapbiomas, ghsl_file,
             mb_paths <- purrr::map_chr(mapbiomas[["file_info"]], sits:::.fi_paths)
             .gdal_warp_into(
                 file = mb_block_file, base_files = mb_paths,
-                resampling = "mode"
+                resampling = "near"
             )
             mb_values <- sits:::.raster_get_values(sits:::.raster_open_rast(mb_block_file))
             unlink(mb_block_file)
@@ -967,7 +970,7 @@ reclassify_cer_urban_1617 <- function(urban_2018, mapbiomas, ghsl_file,
         eval(bquote(.reclassify(
             cube = .(acc), aux_cubes = list(lulcbr = .(lulcbr), terraclass = .(terraclass)),
             rules = .(as.call(c(quote(list), expr))),
-            resampling = c(lulcbr = "near", terraclass = "mode"),
+            resampling = c(lulcbr = "near", terraclass = "none"),
             exclude_mask_na = FALSE,
             multicores = .(multicores), memsize = .(memsize),
             output_dir = .(output_dir), version = .(version), progress = .(progress)

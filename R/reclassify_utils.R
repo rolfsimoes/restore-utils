@@ -498,6 +498,8 @@ reclassify_remap_pixels <- function(file,
 #' @title Expand `resampling` to one value per name in `aux_cubes`
 #' @description A single unnamed value applies to every cube in
 #' `aux_cubes`; a named vector/list overrides per cube, "near" elsewhere.
+#' "none" is accepted as a value: the cube must already be on the grid of
+#' the tile (see `align_cerrado_sources()`).
 #' @keywords internal
 .reclassify_resampling_per_cube <- function(resampling, nm) {
     if (!length(nm)) {
@@ -641,6 +643,48 @@ reclassify_remap_pixels <- function(file,
     }
 }
 
+#' @title Stop unless an aux cube is on the grid of the tile
+#'
+#' @description Used by `resampling = "none"`: same CRS and pixel size, no
+#' rotation, an origin on the pixel lattice of the tile, and an extent that
+#' covers the tile.
+#'
+#' @keywords internal
+.reclassify_check_aligned <- function(tile_file, aux_files, nm) {
+    tg <- .raster_grid(tile_file)
+    tol <- 1e-6
+    for (f in aux_files) {
+        g <- .raster_grid(f)
+        gt <- g[["gt"]]
+        same_size <- abs(gt[[2]] - tg[["gt"]][[2]]) <= tol * abs(tg[["gt"]][[2]]) &&
+            abs(gt[[6]] - tg[["gt"]][[6]]) <= tol * abs(tg[["gt"]][[6]])
+        # a rotated raster has no pixel lattice to compare
+        not_rotated <- gt[[3]] == 0 && gt[[5]] == 0 && tg[["gt"]][[3]] == 0 && tg[["gt"]][[5]] == 0
+        same_crs <- isTRUE(sf::st_crs(g[["wkt"]]) == sf::st_crs(tg[["wkt"]]))
+        on_lattice <- FALSE
+        covers <- FALSE
+        if (same_size && not_rotated) {
+            dx <- (gt[[1]] - tg[["gt"]][[1]]) / tg[["gt"]][[2]]
+            dy <- (gt[[4]] - tg[["gt"]][[4]]) / tg[["gt"]][[6]]
+            on_lattice <- abs(dx - round(dx)) <= tol && abs(dy - round(dy)) <= tol
+            # a crop of the tile would read NoData where the tile has data
+            pix <- abs(tg[["gt"]][[2]])
+            covers <- g[["bounds"]][[1]] <= tg[["bounds"]][[1]] + tol * pix &&
+                g[["bounds"]][[2]] <= tg[["bounds"]][[2]] + tol * pix &&
+                g[["bounds"]][[3]] >= tg[["bounds"]][[3]] - tol * pix &&
+                g[["bounds"]][[4]] >= tg[["bounds"]][[4]] - tol * pix
+        }
+        if (!(same_crs && same_size && not_rotated && on_lattice && covers)) {
+            stop(
+                "resampling = \"none\": `", nm, "` is not on the grid of the tile; ",
+                "put it there once with align_cerrado_sources()",
+                call. = FALSE
+            )
+        }
+    }
+    invisible(TRUE)
+}
+
 #' @title Reclassify one tile against N named cubes
 #' @keywords internal
 .reclassify_tile <- function(tile, aux_cubes, band, labels, reclassify_fn,
@@ -662,6 +706,14 @@ reclassify_remap_pixels <- function(file,
             tile = class_tile, labels = labels,
             multicores = multicores, memsize = memsize
         ))
+    }
+    for (nm in names(aux_cubes)) {
+        if (identical(resampling[[nm]], "none")) {
+            .reclassify_check_aligned(
+                sits:::.tile_path(tile),
+                purrr::map_chr(aux_cubes[[nm]][["file_info"]], sits:::.fi_paths), nm
+            )
+        }
     }
     chunks <- sits:::.tile_chunks_create(tile = tile, overlap = 0L, block = block)
     block_files <- sits:::.jobs_map_parallel_chr(chunks, function(chunk) {
@@ -688,9 +740,10 @@ reclassify_remap_pixels <- function(file,
                 data_type = sits:::.data_type(band_conf)
             )
             paths <- purrr::map_chr(aux_cubes[[nm]][["file_info"]], sits:::.fi_paths)
+            # "none": the aux file is on the tile grid, so near is an identity
             .gdal_warp_into(
                 file = mask_block_file, base_files = paths,
-                resampling = resampling[[nm]]
+                resampling = if (identical(resampling[[nm]], "none")) "near" else resampling[[nm]]
             )
             mask_tile <- sits:::.tile_derived_from_file(
                 file = mask_block_file, band = "class",
@@ -753,6 +806,9 @@ reclassify_remap_pixels <- function(file,
 #' @param resampling Passed to the block/mask alignment step, per source:
 #'                  a single value applies to every `aux_cubes` entry; a
 #'                  named vector/list overrides per name ("near" elsewhere).
+#'                  "none" means the cube is already on the grid of `cube`
+#'                  (see `align_cerrado_sources()`): it is checked, then read
+#'                  with near; an off-grid cube stops.
 #' @param exclude_mask_na Blank a pixel to NA when it is NA on any of
 #'                  `aux_cubes` (logical, default TRUE).
 #' @param preserve_cube_na Keep a pixel NA in the output whenever it is NA
@@ -829,4 +885,82 @@ reclassify_remap_pixels <- function(file,
     }, aux_cubes = aux_cubes)
     class(class_cube) <- c("class_cube", class(class_cube))
     class_cube
+}
+
+# one method table: the resampling and the data type of each source
+.cerrado_align_methods <- function() {
+    list(
+        terraclass = list(resampling = "mode", data_type = "INT1U", miss_value = 255),
+        mapbiomas = list(resampling = "mode", data_type = "INT1U", miss_value = 255),
+        ghsl = list(resampling = "cubicspline", data_type = "INT2U", miss_value = 65535)
+    )
+}
+
+#' @title Put one source on the grid of a reference raster
+#'
+#' @description A template on the whole grid of `reference_file`, then
+#' `.gdal_warp_into()` from the source; one function puts a source on a grid.
+#'
+#' @keywords internal
+#' @noRd
+.align_source_into <- function(file, reference_file, out_file, resampling,
+                               data_type, miss_value) {
+    grid <- .raster_grid(reference_file)
+    bbox <- list(
+        xmin = grid[["bounds"]][[1]], ymin = grid[["bounds"]][[2]],
+        xmax = grid[["bounds"]][[3]], ymax = grid[["bounds"]][[4]],
+        crs = grid[["wkt"]]
+    )
+    block <- list(col = 1L, row = 1L, ncols = grid[["ncols"]], nrows = grid[["nrows"]])
+    unlink(out_file)
+    sits:::.gdal_template_block(
+        block = block, bbox = bbox, file = out_file, nlayers = 1L,
+        miss_value = miss_value, data_type = data_type
+    )
+    .gdal_warp_into(file = out_file, base_files = file, resampling = resampling)
+}
+
+#' @title Align the SPEC v1.7 sources to the LULCBR grid, once
+#'
+#' @description Writes each TerraClass, MapBiomas or GHSL file on the grid of
+#' `reference_file`, so the rules read it with `resampling = "none"`. The
+#' method follows the source: `mode` for TerraClass and MapBiomas (Byte,
+#' NoData 255), `cubicspline` for GHSL (UInt16, NoData 65535).
+#'
+#' @param files Named character vector of source files; each name is
+#'   `<source>_<year>`, with source `terraclass`, `mapbiomas` or `ghsl`.
+#' @param reference_file Character, a raster on the target grid (LULCBR).
+#' @param output_dir Character, where `<name>.tif` is written.
+#'
+#' @returns Named character vector of the aligned files.
+#'
+#' @export
+align_cerrado_sources <- function(files, reference_file, output_dir) {
+    nm <- names(files)
+    if (is.null(nm) || any(!nzchar(nm))) {
+        stop("`files` must be a fully named character vector", call. = FALSE)
+    }
+    methods <- .cerrado_align_methods()
+    source <- sub("_[^_]*$", "", nm)
+    unknown <- setdiff(source, names(methods))
+    if (length(unknown)) {
+        stop("unknown source: ", paste(unknown, collapse = ", "), call. = FALSE)
+    }
+    fs::dir_create(output_dir)
+    out <- stats::setNames(character(length(files)), nm)
+    for (i in seq_along(files)) {
+        m <- methods[[source[[i]]]]
+        out_file <- as.character(fs::path(output_dir, paste0(nm[[i]], ".tif")))
+        tmp_file <- paste0(out_file, ".tmp.tif")
+        .align_source_into(
+            file = as.character(files[[i]]), reference_file = reference_file,
+            out_file = tmp_file, resampling = m[["resampling"]],
+            data_type = m[["data_type"]], miss_value = m[["miss_value"]]
+        )
+        if (!file.rename(tmp_file, out_file)) {
+            stop("cannot rename ", tmp_file, " to ", out_file, call. = FALSE)
+        }
+        out[[i]] <- out_file
+    }
+    out
 }

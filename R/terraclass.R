@@ -718,8 +718,8 @@ load_terraclass_cerrado_2024 <- function(version = "v1", multicores = 32, memsiz
 #' @title Harmonized TerraClass Cerrado on the grid of a reference raster
 #'
 #' @description Warps a TerraClass Cerrado raster onto the grid of
-#'              `reference_file` (`gdalwarp -r mode`, exact transformer, as a
-#'              VRT) and recodes it by the harmonized legend. The output is
+#'              `reference_file` (`gdalwarp -r mode`, exact transformer) and
+#'              recodes it by the harmonized legend. The output is
 #'              Byte with NoData 255; 254 marks a code the legend does not map.
 #'
 #' @param file Character, the TerraClass Cerrado raster of one year.
@@ -738,23 +738,14 @@ prepare_terraclass_cerrado_harmonized <- function(file, reference_file,
     output_dir <- fs::path_dir(output_file)
     fs::dir_create(output_dir)
     grid <- .raster_grid(reference_file)
-    vrt_file <- fs::path(output_dir, paste0(
-        tools::file_path_sans_ext(fs::path_file(output_file)), "-aligned.vrt"
+    aligned_file <- fs::path(output_dir, paste0(
+        tools::file_path_sans_ext(fs::path_file(output_file)), "-aligned.tif"
     ))
-    sf::gdal_utils(
-        util = "warp",
-        source = as.character(file),
-        destination = as.character(vrt_file),
-        options = c(
-            "-of", "VRT",
-            "-t_srs", grid[["wkt"]],
-            "-te", .gdal_num(grid[["bounds"]]),
-            "-tr", .gdal_num(c(grid[["gt"]][[2]], -grid[["gt"]][[6]])),
-            "-r", "mode",
-            "-et", "0",
-            "-overwrite"
-        ),
-        quiet = TRUE
+    on.exit(unlink(aligned_file), add = TRUE)
+    .align_source_into(
+        file = as.character(file), reference_file = reference_file,
+        out_file = as.character(aligned_file), resampling = "mode",
+        data_type = "INT1U", miss_value = 255
     )
     table <- .terraclass_cerrado_harmonized_table()
     # index v + 1 holds the code of v; 255 stays NoData, an unmapped code is 254
@@ -762,7 +753,7 @@ prepare_terraclass_cerrado_harmonized <- function(file, reference_file,
     lut[table[["tc_code"]] + 1L] <- table[["code"]]
     lut[256L] <- 255L
     .reclassify_block_apply(
-        files = as.character(vrt_file),
+        files = as.character(aligned_file),
         out_files = as.character(output_file),
         fn = function(values) {
             out <- lut[values[, 1] + 1L]
